@@ -66,8 +66,12 @@ export function wordChanges(left: string, right: string): WordChange[] {
 		}
 	}
 
+	// Changes in spaces only (such as the padding of table columns) are not shown or copied.
+	const spacesOnly = (tokens: Token[]) => tokens.every((token) => /^\s+$/.test(token.text));
+	const visible = merged.filter(({ a0, a1, b0, b1 }) => !(spacesOnly(a.slice(a0, a1)) && spacesOnly(b.slice(b0, b1))));
+
 	const offset = (tokens: Token[], index: number, text: string) => tokens[index]?.from ?? text.length;
-	return merged.map(({ a0, a1, b0, b1 }) => ({
+	return visible.map(({ a0, a1, b0, b1 }) => ({
 		leftFrom: offset(a, a0, left),
 		leftTo: a1 > a0 ? (a[a1 - 1]?.to ?? left.length) : offset(a, a0, left),
 		rightFrom: offset(b, b0, right),

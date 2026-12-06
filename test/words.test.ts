@@ -13,6 +13,16 @@ function copyChange(left: string, right: string, change: WordChange, from: "left
 }
 
 describe("wordChanges", () => {
+	it("ignores changes in spaces only, such as table column padding", () => {
+		const left = "| Methodology | Good | Better developed.   |";
+		const right = "| Methodology | Good | Explored further.      |";
+		const changes = wordChanges(left, right);
+		expect(changes.map((c) => [left.slice(c.leftFrom, c.leftTo), right.slice(c.rightFrom, c.rightTo)])).toEqual([
+			["Better developed", "Explored further"],
+		]);
+		expect(wordChanges("a  b", "a b")).toEqual([]);
+	});
+
 	it("marks whole words", () => {
 		expect(show("nisi ut hendrerit", "nisi urttt hendrerit")).toEqual([["ut", "urttt"]]);
 	});

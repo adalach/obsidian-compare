@@ -3,8 +3,9 @@ import { Platform } from "obsidian";
 import type MarkdownComparePlugin from "../main";
 import { copyBlockEdit, copyChangeEdit } from "../diff/copy";
 import { wordChanges } from "../diff/words";
-import { BLOCK_CLASSES, findBlockWidgets } from "../editor/blockHighlight";
+import { BLOCK_CLASSES, findBlockWidgets, visibleCellContent } from "../editor/blockHighlight";
 import type { DiffHunk } from "../ui/DiffView";
+import { lineOfTableRow, sourceCharInCell } from "../editor/tableCells";
 import { refreshComparison } from "./comparison";
 import { getNoteView } from "./panes";
 
@@ -226,6 +227,7 @@ function copyBlockOnModClick(plugin: MarkdownComparePlugin) {
 				if (!isModClick(event)) return;
 				const target = event.target;
 				if (!(target instanceof Element)) return;
+				if (target.closest(LINK_SELECTOR)) return;
 				const blockEl = target.closest(BLOCK_SELECTOR);
 				const side = sideOf(plugin, this.view);
 				if (!blockEl || !side) return;
@@ -235,6 +237,17 @@ function copyBlockOnModClick(plugin: MarkdownComparePlugin) {
 				refreshComparison(plugin);
 				const doc = this.view.state.doc;
 				const lastLine = doc.lineAt(block.to).number;
+
+				// In a table, copy only the clicked cell's change, so changes already copied to
+				// or from other cells of the row stay as they are.
+				const cellResult = copyCellChange(plugin, side, event, target, blockEl, doc.lineAt(block.from).number, lastLine);
+				if (cellResult !== "none") {
+					// Cmd+click in a changed table is for copying: it never opens the cell editor.
+					event.preventDefault();
+					event.stopPropagation();
+					return;
+				}
+
 				for (let line = doc.lineAt(block.from).number; line <= lastLine; line++) {
 					if (!findDifferenceAt(plugin, side, line)) continue;
 					if (copyDifferenceAt(plugin, side, line, side)) {
@@ -246,4 +259,67 @@ function copyBlockOnModClick(plugin: MarkdownComparePlugin) {
 			};
 		},
 	);
+}
+
+/** How many characters into `cellEl`'s text the click landed, or null if the browser cannot tell. */
+function clickOffsetInCell(event: MouseEvent, cellEl: Element) {
+	const doc = cellEl.ownerDocument;
+	const caret = doc.caretPositionFromPoint?.(event.clientX, event.clientY);
+	const node = caret?.offsetNode;
+	if (!caret || !node || !cellEl.contains(node)) return null;
+	const range = doc.createRange();
+	range.selectNodeContents(cellEl);
+	range.setEnd(node, caret.offset);
+	return range.toString().length;
+}
+
+/**
+ * Cmd+click in a cell of a rendered table: copy the change in that cell (the clicked word's,
+ * else the cell's first). A row that only one note has is copied as a whole. Returns "none"
+ * when the click was not in a table row of this block, "copied" after a copy, and "skipped"
+ * for a cell without a change of its own (nothing is copied then, and the click is consumed).
+ */
+function copyCellChange(
+	plugin: MarkdownComparePlugin,
+	side: Side,
+	event: MouseEvent,
+	target: Element,
+	blockEl: Element,
+	firstLine: number,
+	lastLine: number,
+): "none" | "copied" | "skipped" {
+	const cellEl = target.closest("td, th");
+	const row = cellEl?.parentElement;
+	const table = cellEl?.closest("table");
+	if (!cellEl || !row || !table || !blockEl.contains(table)) return "none";
+	if (!row.instanceOf(HTMLTableRowElement) || !cellEl.instanceOf(HTMLTableCellElement)) return "none";
+	if (table.rows.length !== lastLine - firstLine) return "none";
+
+	const line = lineOfTableRow(firstLine, row.rowIndex);
+	const hunk = findDifferenceAt(plugin, side, line);
+	if (!hunk) return "skipped";
+	if (!hunk.paired) return copyDifferenceAt(plugin, side, line, side) ? "copied" : "skipped";
+
+	const pair = plugin.getComparePair();
+	const view = pair ? getNoteView(side === "left" ? pair.leftLeaf : pair.rightLeaf) : null;
+	if (!view) return "skipped";
+	const text = view.editor.getLine(line - 1);
+	const content = visibleCellContent(cellEl);
+	if (!content) return "skipped";
+	const found = sourceCharInCell(text, cellEl.cellIndex, content.textContent ?? "", clickOffsetInCell(event, content));
+	if (!found) return "skipped";
+
+	// The clicked word's change, else the first change inside the cell.
+	const candidates = found.ch != null ? [found.ch] : [];
+	for (let ch = found.cell.from; ch <= found.cell.to; ch++) candidates.push(ch);
+	for (const ch of candidates) {
+		const change = findChangeAt(plugin, side, line, ch);
+		if (!change) continue;
+		const [from, to] = side === "left"
+			? [change.change.leftFrom, change.change.leftTo]
+			: [change.change.rightFrom, change.change.rightTo];
+		if (from > found.cell.to || to < found.cell.from) continue;
+		return copyChangeAt(plugin, side, line, ch, side) ? "copied" : "skipped";
+	}
+	return "skipped";
 }

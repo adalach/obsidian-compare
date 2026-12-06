@@ -1,7 +1,7 @@
 import type { EditorState } from "@codemirror/state";
 import { BlockType, ViewPlugin, type EditorView } from "@codemirror/view";
 import { diffLineClassesBetween, diffMarksBetween } from "./diffHighlight";
-import { cellAt, tableCells } from "./tableCells";
+import { cellAt, cellTextMap, tableCells } from "./tableCells";
 
 const REMOVED = "markdowncompare-diff-removed";
 const ADDED = "markdowncompare-diff-added";
@@ -46,6 +46,20 @@ export function findBlockWidgets(view: EditorView) {
 		blocks.push({ el: child, from: block.from, to: block.to });
 	}
 	return blocks;
+}
+
+/**
+ * The part of a rendered table cell that shows its text. While a cell is being edited,
+ * Obsidian keeps the rendered text hidden next to a cell editor, which shows the cell's source:
+ * then the editor's text counts.
+ */
+export function visibleCellContent(cellEl: HTMLElement): HTMLElement | null {
+	const wrappers = Array.from(cellEl.children).filter((child) => child.classList.contains("table-cell-wrapper"));
+	if (wrappers.length === 0) return cellEl;
+	const win = cellEl.ownerDocument.defaultView;
+	const shown = wrappers.find((wrapper) => win?.getComputedStyle(wrapper).display !== "none");
+	const content = shown?.querySelector(".cm-content") ?? shown;
+	return content?.instanceOf(HTMLElement) ? content : null;
 }
 
 /** A DOM range over characters [from, to) of the text inside `el`. */
@@ -99,20 +113,21 @@ function tableWordRanges(state: EditorState, el: HTMLElement, from: number, to: 
 			const cellEl = row.cells[index];
 			if (!cell || !cellEl) continue;
 
-			const source = line.text.slice(cell.from, cell.to);
-			const rendered = cellEl.textContent ?? "";
-			const lead = rendered.length - rendered.trimStart().length;
+			const content = visibleCellContent(cellEl);
+			if (!content) continue;
+			// Map the mark through the cell's markup (`<br>`, `**`, links) to the rendered text.
+			const map = cellTextMap(line.text.slice(cell.from, cell.to), content.textContent ?? "");
+			const clamp = (ch: number) => Math.max(0, Math.min(ch - cell.from, cell.to - cell.from));
 			let range: Range | null = null;
-			if (rendered.trim() === source) {
-				range = textRange(cellEl, lead + markFrom - cell.from, lead + Math.min(markTo, cell.to) - cell.from);
-			} else {
-				const text = line.text.slice(markFrom, markTo).trim();
-				const at = text ? rendered.indexOf(text) : -1;
-				if (at >= 0) range = textRange(cellEl, at, at + text.length);
+			if (map) {
+				const start = map[clamp(markFrom)]!;
+				const end = map[clamp(markTo)]!;
+				if (end > start) range = textRange(content, start, end);
+				else continue; // nothing of the mark is drawn in the cell
 			}
 			if (!range) {
 				range = el.ownerDocument.createRange();
-				range.selectNodeContents(cellEl);
+				range.selectNodeContents(content);
 			}
 			ranges.push({ range, removed: mark.className === REMOVED_WORDS });
 		}
