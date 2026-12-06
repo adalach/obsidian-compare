@@ -2,6 +2,7 @@ import type { EditorState } from "@codemirror/state";
 import { BlockType, ViewPlugin, type EditorView } from "@codemirror/view";
 import { diffLineClassesBetween, diffMarksBetween } from "./diffHighlight";
 import { cellAt, cellTextMap, tableCells } from "./tableCells";
+import { mainBlock } from "../compare/alignment";
 
 const REMOVED = "markdowncompare-diff-removed";
 const ADDED = "markdowncompare-diff-added";
@@ -41,7 +42,8 @@ export function findBlockWidgets(view: EditorView) {
 		} catch {
 			continue;
 		}
-		const block = view.lineBlockAt(pos);
+		// A gap right after a block widget joins it into one block of parts: take the widget's part.
+		const block = mainBlock(view.lineBlockAt(pos), pos);
 		if (block.type !== BlockType.WidgetRange) continue;
 		blocks.push({ el: child, from: block.from, to: block.to });
 	}
